@@ -9,25 +9,34 @@ from .config import settings
 from .models import Base
 
 
-engine:AsyncEngine = create_async_engine(
-    settings.DATABASE_URL,
-    echo=False,          # 是否打印执行的 SQL（调试时设 True）
-    pool_pre_ping=True,  # 取连接前先 ping，防拿到失效连接
-)
+def build_engine(database_url: str, *, echo: bool = False) -> AsyncEngine:
+    eng = create_async_engine(
+        database_url,
+        echo=echo,           # 是否打印执行的 SQL（调试时设 True）
+        pool_pre_ping=True,  # 取连接前先 ping，防拿到失效连接
+    )
+    if database_url.startswith("sqlite"):
 
-if settings.DATABASE_URL.startswith("sqlite"):
-    @event.listens_for(engine.sync_engine, "connect")
-    def _enable_sqlite_foreign_keys(dbapi_connection, _):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-            
-AsyncSessionLocal = async_sessionmaker(
-    bind=engine,
-    class_=AsyncSession,
-    expire_on_commit=False,  # commit 后不把对象属性过期（省一次查询）
-    autoflush=False,         # 不自动 flush，让你自己能控制提交时机
-)
+        @event.listens_for(eng.sync_engine, "connect")
+        def _enable_sqlite_foreign_keys(dbapi_connection, _):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    return eng
+
+
+def build_session_factory(eng: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(
+        bind=eng,
+        class_=AsyncSession,
+        expire_on_commit=False,  # commit 后不把对象属性过期（省一次查询）
+        autoflush=False,         # 不自动 flush，让你自己能控制提交时机
+    )
+
+
+engine: AsyncEngine = build_engine(settings.DATABASE_URL)
+AsyncSessionLocal = build_session_factory(engine)
 
 # FastAPI 依赖注入：接口里 db: AsyncSession = Depends(get_db) 时调用
 async def get_db():

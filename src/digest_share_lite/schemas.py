@@ -13,20 +13,24 @@ def _blank_to_none(v: object) -> object:
 
 
 class DigestPayload(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     summary: Annotated[str, Field(min_length=1)]
     key_points: list[str] = Field(default_factory=list)
     quotes: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
 
 
-class CreateCardRequest(BaseModel):
-    title: Annotated[str, Field(min_length=1)]
+class CardRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: Annotated[str, Field(min_length=1, max_length=200)]
     source_type: SourceType
     source_url: HttpUrl | None = None
     payload: DigestPayload
 
 
-class CreateCardResponse(CreateCardRequest):
+class CardResponse(CardRequest):
     id: int
     created_at: datetime
 
@@ -36,30 +40,35 @@ class CreateCardResponse(CreateCardRequest):
 # -----------------------------------------------------------------------------
 
 
-class CreateShareRequest(BaseModel):
+class ShareRequest(BaseModel):
     password: Annotated[str | None, Field(min_length=4, max_length=32)] = None
-    expires_at: datetime | None = None
+    expires_in_days: Annotated[int | None, Field(ge=1, le=365)] = None
 
     @field_validator("password", mode="before")
     @classmethod
     def normalize_password(cls, v: object) -> object:
         return _blank_to_none(v)
 
-
-class CreateShareResponse(BaseModel):
+class ShareResponseBase(BaseModel):
     id: int
     card_id: int
     token: str
-    url: HttpUrl
-    has_password: bool
     expires_at: datetime | None = None
     view_count: int
     created_at: datetime
+    
+    model_config = ConfigDict(from_attributes=True)
+
+class ShareResponse(ShareResponseBase):
+    url: HttpUrl
+    has_password: bool
+    
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ShareInspectResponse(BaseModel):
     available: bool
-    requires_password: bool
+    requires_password: bool=False
     reason: str | None = None
     title: str | None = None
     source_type: SourceType | None = None
@@ -72,3 +81,8 @@ class UnlockShareRequest(BaseModel):
     @classmethod
     def normalize_password(cls, v: object) -> object:
         return _blank_to_none(v)
+
+
+class SharedCardResponse(BaseModel):
+    card: CardResponse
+    view_count: int

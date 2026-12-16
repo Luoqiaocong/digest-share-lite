@@ -5,7 +5,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from digest_share_lite.db import get_db
-from digest_share_lite.schemas import CreateCardRequest
+from digest_share_lite.schemas import CardRequest
 
 from .models import CardShare, DigestCard
 
@@ -15,7 +15,7 @@ class CardRepo:
         self.db = db
         
     
-    async def create(self, card: CreateCardRequest) -> DigestCard:
+    async def create(self, card: CardRequest) -> DigestCard:
         digest_card = DigestCard(**card.model_dump(mode="json"))
         self.db.add(digest_card)
         await self.db.flush()
