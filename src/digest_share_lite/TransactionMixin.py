@@ -23,8 +23,8 @@ class TransactionMixin:
 套上这个装饰器会给整个函数加上事务控制，不利于一些不操作数据库的service方法，这种情况自己调用transaction_scope就好了
 '''
 def transactional(
-    func: Callable[..., Awaitable[Any]]
-) -> Callable[..., Coroutine[Any, Any, Any]]:
+    func: Callable[..., Awaitable[Any]]  # 入参：任意参数的异步函数（调用返回可 await 对象，await 结果为 Any）
+) -> Callable[..., Coroutine[Any, Any, Any]]:  # 返回：包装后的新异步函数（Coroutine[Yield, Send, Return]，仅最后一项是 await 后的返回类型）
     """
     事务装饰器：为异步类方法自动包裹数据库事务。
     
