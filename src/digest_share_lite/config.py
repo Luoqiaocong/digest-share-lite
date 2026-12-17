@@ -21,6 +21,9 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = Field(default_factory=fallback_sqlite)
     SHARE_BASE_URL: str = "http://127.0.0.1:8070"
+    
+    SIGNING_SECRET: str = "dev-insecure-secret-change-me"
+    UNLOCK_TICKET_TTL_SECONDS: int = 1800
 
 
 settings = Settings()

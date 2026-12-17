@@ -19,7 +19,7 @@ from .schemas import (
     ShareInspectResponse,
     SharedCardResponse,
 )
-from .security import generate_share_token, hash_password, verify_password
+from .security import generate_share_token, hash_password, issue_ticket, verify_password, verify_ticket
 
 
 class DigestShareService(TransactionMixin):
@@ -81,11 +81,12 @@ class DigestShareService(TransactionMixin):
             return ShareInspectResponse(available=False,reason="expired")
         card  = await self._get_card(share.card_id)
 
-        return ShareInspectResponse(available=True,requires_password=bool(share.password_hash),title=card.title, source_type=card.source_type)
+        return ShareInspectResponse(available=True,requires_password=bool(share.password_hash),title=card.title, source_type=card.source_type) # type: ignore
     
-    async def unlock_share(self, token: str, password: str | None) -> SharedCardResponse:
+    async def unlock_share(self, token: str, password: str | None) ->tuple[SharedCardResponse, str | None]:
         
         share = await self.share_repo.get_by_token(token)
+        ticket = None
         
         if not share:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail="Share not found")
@@ -95,12 +96,14 @@ class DigestShareService(TransactionMixin):
         if share.password_hash:
             if not password or not await verify_password(password, share.password_hash):
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,detail="Invalid password")
-          
+        
+        
+            ticket = issue_ticket(token,share.password_hash,settings.SIGNING_SECRET,settings.UNLOCK_TICKET_TTL_SECONDS)
         card  = await self._get_card(share.card_id)  
         async with self.transaction_scope():
             view_count = await self.share_repo.bump_view_count(share.id)
         
-        return SharedCardResponse(card=CardResponse.model_validate(card), view_count=view_count)
+        return (SharedCardResponse(card=CardResponse.model_validate(card), view_count=view_count),ticket)
         
     async def revoke_share(self, token: str):
         share = await self.share_repo.get_by_token(token)
@@ -111,3 +114,14 @@ class DigestShareService(TransactionMixin):
         if not deleted:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     
+    async def get_card_by_ticket(self,token:str,ticket:str)->SharedCardResponse | None:
+        share = await self.share_repo.get_by_token(token)
+        if not share or self._is_expired(share) or not share.password_hash:
+            return None
+        
+        if not verify_ticket(ticket,token,share.password_hash,settings.SIGNING_SECRET):
+            return None
+        
+        card  = await self._get_card(share.card_id)
+        
+        return SharedCardResponse(card=CardResponse.model_validate(card), view_count=share.view_count)
