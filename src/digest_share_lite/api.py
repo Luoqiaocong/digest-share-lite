@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import HTMLResponse
 from fastapi_utils.cbv import cbv
 
+from .config import settings
+from .rate_limit import check_unlock_rate_limit
 from .renderer import (
     render_card_page,
     render_unavailable_page,
@@ -17,7 +19,7 @@ from .schemas import (
     UnlockShareRequest,
 )
 from .service import DigestShareService
-from .config import settings
+
 API_V1_STR = "/api/v1"
 
 router = APIRouter(prefix=API_V1_STR)
@@ -26,7 +28,12 @@ router = APIRouter(prefix=API_V1_STR)
 class DigestShareRouter:
     service: DigestShareService = Depends()
     UNLOCK_COOKIE_NAME = "digest_unlock"
-    @router.post("/cards",status_code=status.HTTP_201_CREATED)
+    @router.post(
+        "/cards",
+        status_code=status.HTTP_201_CREATED,
+        tags=["Cards"],
+        summary="创建结构化知识卡片",
+    )
     async def create_card(self,
                           card: CardRequest) -> CardResponse:
         """
@@ -34,7 +41,12 @@ class DigestShareRouter:
         """
         return await self.service.create_card(card)
     
-    @router.post("/cards/{card_id}/shares",status_code=status.HTTP_201_CREATED)
+    @router.post(
+        "/cards/{card_id}/shares",
+        status_code=status.HTTP_201_CREATED,
+        tags=["Shares"],
+        summary="为卡片生成分享链接",
+    )
     async def create_share(self,
                           card_id: int,
                           req: ShareRequest) -> ShareResponse:
@@ -43,7 +55,12 @@ class DigestShareRouter:
         """
         return await self.service.create_share(card_id, req)
     
-    @router.delete("/shares/{token}",status_code=status.HTTP_204_NO_CONTENT)
+    @router.delete(
+        "/shares/{token}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["Shares"],
+        summary="撤销分享链接",
+    )
     async def delete_share(self,
                           token:str) -> None:
         """
@@ -51,7 +68,12 @@ class DigestShareRouter:
         """
         await self.service.revoke_share(token)
         
-    @router.get("/shares/{token}",status_code=status.HTTP_200_OK)
+    @router.get(
+        "/shares/{token}",
+        status_code=status.HTTP_200_OK,
+        tags=["Shares"],
+        summary="预检分享链接状态",
+    )
     async def inspect_share(self,
                           token:str) -> ShareInspectResponse:
         """
@@ -63,7 +85,19 @@ class DigestShareRouter:
     def _cookie_path(token: str) -> str:
         return f"{API_V1_STR}/s/{token}"
 
-    @router.post("/shares/{token}/unlock", status_code=status.HTTP_200_OK)
+    @router.post(
+        "/shares/{token}/unlock",
+        status_code=status.HTTP_200_OK,
+        tags=["Shares"],
+        summary="校验密码并解锁分享卡片",
+        dependencies=[Depends(check_unlock_rate_limit)],
+        responses={
+            403: {"description": "访问密码错误"},
+            404: {"description": "分享链接不存在或已撤销"},
+            410: {"description": "分享链接已过期或达到最大查看次数"},
+            429: {"description": "解锁尝试过于频繁"},
+        },
+    )
     async def unlock_share(
         self,
         token: str,

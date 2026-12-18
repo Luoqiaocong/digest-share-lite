@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     SIGNING_SECRET: str = "dev-insecure-secret-change-me"
     UNLOCK_TICKET_TTL_SECONDS: int = 1800
 
+    UNLOCK_RATE_LIMIT_MAX: int = 5
+    UNLOCK_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    REDIS_URL: str | None = None
+
 
 settings = Settings()
 
