@@ -1,9 +1,10 @@
+import asyncio
 from datetime import timedelta
 from pathlib import Path
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from digest_share_lite.db import build_engine, build_session_factory, get_db, init_db
 from digest_share_lite.models import CardShare, utc_now
@@ -244,3 +245,139 @@ async def test_revoked_or_expired_share_blocks_even_with_valid_ticket(
     assert "已过期" in after_expire.text
     assert card["payload"]["summary"] not in after_expire.text
     assert "max-age=0" in after_expire.headers.get("set-cookie", "").lower()
+
+
+# -----------------------------------------------------------------------------
+# Stage 2: 阅后即焚 / 最大查看次数 max_views 与高并发防超卖测试
+# -----------------------------------------------------------------------------
+
+
+async def test_max_views_burn_after_reading_public_and_encrypted(client: AsyncClient):
+    card = (await client.post("/api/v1/cards", json=_sample_card_payload())).json()
+
+    # 1. 免密阅后即焚（max_views=1）
+    pub_share = (
+        await client.post(
+            f"/api/v1/cards/{card['id']}/shares",
+            json={"max_views": 1},
+        )
+    ).json()
+    assert pub_share["max_views"] == 1
+    pub_token = pub_share["token"]
+
+    first_open = await client.get(f"/api/v1/s/{pub_token}")
+    assert first_open.status_code == 200
+    assert card["payload"]["summary"] in first_open.text
+    assert "已被查看 1 次" in first_open.text
+
+    # 第二次打开、预检、解锁接口均应提示已耗尽
+    second_open = await client.get(f"/api/v1/s/{pub_token}")
+    assert second_open.status_code == 410
+    assert "已达最大查看次数" in second_open.text
+    assert card["payload"]["summary"] not in second_open.text
+
+    inspect = (await client.get(f"/api/v1/shares/{pub_token}")).json()
+    assert inspect["available"] is False
+    assert inspect["reason"] == "exhausted"
+
+    assert (await client.post(f"/api/v1/shares/{pub_token}/unlock", json={})).status_code == 410
+
+    # 2. 加密阅后即焚（max_views=1）：解锁成功 1 次且不种免密刷新 Cookie
+    enc_share = (
+        await client.post(
+            f"/api/v1/cards/{card['id']}/shares",
+            json={"password": "burn-123", "max_views": 1},
+        )
+    ).json()
+    enc_token = enc_share["token"]
+
+    unlock1 = await client.post(
+        f"/api/v1/shares/{enc_token}/unlock",
+        json={"password": "burn-123"},
+    )
+    assert unlock1.status_code == 200
+    assert unlock1.json()["view_count"] == 1
+    assert "digest_unlock=" not in unlock1.headers.get("set-cookie", "")
+
+    # 刷新页面和二次解锁均立刻 410
+    refresh = await client.get(f"/api/v1/s/{enc_token}")
+    assert refresh.status_code == 410
+    assert "已达最大查看次数" in refresh.text
+    assert (
+        await client.post(
+            f"/api/v1/shares/{enc_token}/unlock",
+            json={"password": "burn-123"},
+        )
+    ).status_code == 410
+
+
+async def test_max_views_validation_boundaries(client: AsyncClient):
+    card_id = (await client.post("/api/v1/cards", json=_sample_card_payload())).json()["id"]
+    assert (await client.post(f"/api/v1/cards/{card_id}/shares", json={"max_views": 0})).status_code == 422
+    assert (await client.post(f"/api/v1/cards/{card_id}/shares", json={"max_views": 1001})).status_code == 422
+    ok = await client.post(f"/api/v1/cards/{card_id}/shares", json={"max_views": 1000})
+    assert ok.status_code == 201
+    assert ok.json()["max_views"] == 1000
+
+
+async def test_concurrent_max_views_burn_after_reading_no_oversell(
+    client: AsyncClient,
+    test_session_factory,
+):
+    card_id = (await client.post("/api/v1/cards", json=_sample_card_payload())).json()["id"]
+    token = (
+        await client.post(
+            f"/api/v1/cards/{card_id}/shares",
+            json={"max_views": 1},
+        )
+    ).json()["token"]
+
+    # 10 个协程同时抢 1 个名额：只能恰好 1 个成功，其余 9 个优雅返回 410 HTML 页面
+    responses = await asyncio.gather(
+        *[client.get(f"/api/v1/s/{token}") for _ in range(10)]
+    )
+    statuses = [r.status_code for r in responses]
+    assert statuses.count(200) == 1
+    assert statuses.count(410) == 9
+    for r in responses:
+        if r.status_code == 410:
+            assert "text/html" in r.headers["content-type"]
+            assert "已达最大查看次数" in r.text
+
+    async with test_session_factory() as session:
+        share = (
+            await session.execute(select(CardShare).where(CardShare.token == token))
+        ).scalar_one()
+        assert share.view_count == 1
+
+
+async def test_concurrent_max_views_quota_three_on_encrypted_unlock(
+    client: AsyncClient,
+    test_session_factory,
+):
+    card_id = (await client.post("/api/v1/cards", json=_sample_card_payload())).json()["id"]
+    token = (
+        await client.post(
+            f"/api/v1/cards/{card_id}/shares",
+            json={"password": "race-123", "max_views": 3},
+        )
+    ).json()["token"]
+
+    # 10 个并发同时带着正确密码抢 3 个名额（同时检验 Argon2 线程池并发 + 条件原子 SQL）
+    responses = await asyncio.gather(
+        *[
+            client.post(f"/api/v1/shares/{token}/unlock", json={"password": "race-123"})
+            for _ in range(10)
+        ]
+    )
+    ok_res = [r for r in responses if r.status_code == 200]
+    gone_res = [r for r in responses if r.status_code == 410]
+    assert len(ok_res) == 3
+    assert len(gone_res) == 7
+    assert sorted(r.json()["view_count"] for r in ok_res) == [1, 2, 3]
+
+    async with test_session_factory() as session:
+        share = (
+            await session.execute(select(CardShare).where(CardShare.token == token))
+        ).scalar_one()
+        assert share.view_count == 3
