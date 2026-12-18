@@ -43,6 +43,7 @@ class CardResponse(CardRequest):
 class ShareRequest(BaseModel):
     password: Annotated[str | None, Field(min_length=4, max_length=32)] = None
     expires_in_days: Annotated[int | None, Field(ge=1, le=365)] = None
+    max_views: Annotated[int | None, Field(ge=1, le=1000)] = None
 
     @field_validator("password", mode="before")
     @classmethod
@@ -56,6 +57,7 @@ class ShareResponseBase(BaseModel):
     expires_at: datetime | None = None
     view_count: int
     created_at: datetime
+    max_views: Annotated[int | None, Field(ge=1, le=1000)] = None
     
     model_config = ConfigDict(from_attributes=True)
 

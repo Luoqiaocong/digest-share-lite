@@ -48,3 +48,5 @@ class CardShare(Base):
         DateTime(timezone=True), nullable=True
     )
     view_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    
+    max_views: Mapped[int | None] = mapped_column(Integer, nullable=True)

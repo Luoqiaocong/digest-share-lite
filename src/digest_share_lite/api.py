@@ -23,7 +23,7 @@ API_V1_STR = "/api/v1"
 router = APIRouter(prefix=API_V1_STR)
 
 @cbv(router)
-class UserRouter:
+class DigestShareRouter:
     service: DigestShareService = Depends()
     UNLOCK_COOKIE_NAME = "digest_unlock"
     @router.post("/cards",status_code=status.HTTP_201_CREATED)
@@ -91,45 +91,18 @@ class UserRouter:
         """
         Share page
         """
-        info = await self.service.inspect_share(token)
-
-        # 1. 不可用（不存在 / 已撤销 / 已过期）
-        if not info.available:
-            code = (
-                status.HTTP_410_GONE
-                if info.reason == "expired"
-                else status.HTTP_404_NOT_FOUND
-            )
-            res = HTMLResponse(
-                content=render_unavailable_page(info.reason),
-                status_code=code,
-            )
-            if request.cookies.get(self.UNLOCK_COOKIE_NAME):
-                res.delete_cookie(
-                    self.UNLOCK_COOKIE_NAME,
-                    path=self._cookie_path(token),
-                )
-            return res
-
-        # 2. 免密链接：直接解锁渲染
-        if not info.requires_password:
-            unlocked, _ = await self.service.unlock_share(token, None)
-            return HTMLResponse(
-                content=render_card_page(unlocked.card, unlocked.view_count)
-            )
-
-        # 3. 加密链接：有合法票据直接渲染，否则退回解锁页并清理死 Cookie
         ticket = request.cookies.get(self.UNLOCK_COOKIE_NAME)
-        unlocked = await self.service.get_card_by_ticket(token, ticket) if ticket else None
-        if unlocked:
-            return HTMLResponse(
-                content=render_card_page(unlocked.card, unlocked.view_count)
-            )
+        result = await self.service.open_share_page(token, ticket)
 
-        res = HTMLResponse(
-            content=render_unlock_page(token, info.title, info.source_type)
-        )
-        if ticket:
+        if result.page == "card":
+            html = render_card_page(result.card, result.view_count)
+        elif result.page == "unlock":
+            html = render_unlock_page(token, result.title, result.source_type)
+        else:
+            html = render_unavailable_page(result.reason)
+
+        res = HTMLResponse(content=html, status_code=result.status_code)
+        if result.clear_cookie:
             res.delete_cookie(
                 self.UNLOCK_COOKIE_NAME,
                 path=self._cookie_path(token),

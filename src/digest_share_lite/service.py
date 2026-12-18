@@ -1,10 +1,12 @@
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import Depends, HTTPException, status
 from pydantic import HttpUrl
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from digest_share_lite.TransactionMixin import TransactionMixin
+from .transaction import TransactionMixin
 
 from .config import settings
 from .db import get_db
@@ -20,6 +22,18 @@ from .schemas import (
     SharedCardResponse,
 )
 from .security import generate_share_token, hash_password, issue_ticket, verify_password, verify_ticket
+
+
+@dataclass(slots=True)
+class SharePageResult:
+    page: Literal["card", "unlock", "unavailable"]
+    status_code: int = status.HTTP_200_OK
+    reason: str | None = None
+    title: str | None = None
+    source_type: str | None = None
+    card: CardResponse | None = None
+    view_count: int = 0
+    clear_cookie: bool = False
 
 
 class DigestShareService(TransactionMixin):
@@ -41,6 +55,10 @@ class DigestShareService(TransactionMixin):
         if expires.tzinfo is None:  # sqlite专属判断
            expires = expires.replace(tzinfo=timezone.utc)
         return expires <= datetime.now(timezone.utc)
+    
+    @staticmethod
+    def _is_view_limit_reached(share: CardShare) -> bool:
+        return share.max_views is not None and share.view_count >= share.max_views
     
     async def _get_card(self,card_id:int):
         card  = await self.card_repo.get_by_id(card_id)
@@ -67,7 +85,7 @@ class DigestShareService(TransactionMixin):
             
         token = generate_share_token()
         async with self.transaction_scope():
-            share = await self.share_repo.create(card_id, token, pwd_hash, expires_at)
+            share = await self.share_repo.create(card_id, token, pwd_hash, expires_at,req.max_views)
         url =  f"{settings.SHARE_BASE_URL.rstrip('/')}/api/v1/s/{share.token}"
         
         return ShareResponse(**ShareResponseBase.model_validate(share).model_dump(), url=HttpUrl(url),has_password=bool(share.password_hash))
@@ -79,6 +97,8 @@ class DigestShareService(TransactionMixin):
             return ShareInspectResponse(available=False,reason="unavailable")
         if self._is_expired(share):
             return ShareInspectResponse(available=False,reason="expired")
+        if self._is_view_limit_reached(share):
+            return ShareInspectResponse(available=False,reason="exhausted")
         card  = await self._get_card(share.card_id)
 
         return ShareInspectResponse(available=True,requires_password=bool(share.password_hash),title=card.title, source_type=card.source_type) # type: ignore
@@ -93,15 +113,22 @@ class DigestShareService(TransactionMixin):
         if self._is_expired(share):
             raise HTTPException(status_code=status.HTTP_410_GONE,detail="Share expired")
         
+        if self._is_view_limit_reached(share):
+            raise HTTPException(status_code=status.HTTP_410_GONE,detail="Share exhausted")
+        
         if share.password_hash:
             if not password or not await verify_password(password, share.password_hash):
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,detail="Invalid password")
+            if share.max_views is None:
+                ticket = issue_ticket(token,share.password_hash,settings.SIGNING_SECRET,settings.UNLOCK_TICKET_TTL_SECONDS)
         
-        
-            ticket = issue_ticket(token,share.password_hash,settings.SIGNING_SECRET,settings.UNLOCK_TICKET_TTL_SECONDS)
+            
         card  = await self._get_card(share.card_id)  
         async with self.transaction_scope():
-            view_count = await self.share_repo.bump_view_count(share.id)
+            view_count = await self.share_repo.try_increment_views(share.id)
+        if view_count is None:
+            raise HTTPException(status_code=status.HTTP_410_GONE,detail="Share exhausted")
+        
         
         return (SharedCardResponse(card=CardResponse.model_validate(card), view_count=view_count),ticket)
         
@@ -114,14 +141,67 @@ class DigestShareService(TransactionMixin):
         if not deleted:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     
-    async def get_card_by_ticket(self,token:str,ticket:str)->SharedCardResponse | None:
+    async def open_share_page(
+        self,
+        token: str,
+        ticket: str | None,
+    ) -> SharePageResult:
         share = await self.share_repo.get_by_token(token)
-        if not share or self._is_expired(share) or not share.password_hash:
-            return None
-        
-        if not verify_ticket(ticket,token,share.password_hash,settings.SIGNING_SECRET):
-            return None
-        
-        card  = await self._get_card(share.card_id)
-        
-        return SharedCardResponse(card=CardResponse.model_validate(card), view_count=share.view_count)
+        if not share:
+            return SharePageResult(
+                page="unavailable",
+                status_code=status.HTTP_404_NOT_FOUND,
+                reason="unavailable",
+                clear_cookie=bool(ticket),
+            )
+        if self._is_expired(share):
+            return SharePageResult(
+                page="unavailable",
+                status_code=status.HTTP_410_GONE,
+                reason="expired",
+                clear_cookie=bool(ticket),
+            )
+        if self._is_view_limit_reached(share):
+            return SharePageResult(
+                page="unavailable",
+                status_code=status.HTTP_410_GONE,
+                reason="exhausted",
+                clear_cookie=bool(ticket),
+            )
+
+        card = await self._get_card(share.card_id)
+
+        # 加密链接：仅不限次且验票通过时直出卡片，否则退回解锁页并清理死 Cookie
+        if share.password_hash:
+            if (
+                ticket
+                and share.max_views is None
+                and verify_ticket(ticket, token, share.password_hash, settings.SIGNING_SECRET)
+            ):
+                return SharePageResult(
+                    page="card",
+                    card=CardResponse.model_validate(card),
+                    view_count=share.view_count,
+                )
+            return SharePageResult(
+                page="unlock",
+                title=card.title,
+                source_type=card.source_type,
+                clear_cookie=bool(ticket),
+            )
+
+        # 免密链接：原子递增查看次数（并发抢输直接转 410 exhausted 页面）
+        async with self.transaction_scope():
+            view_count = await self.share_repo.try_increment_views(share.id)
+        if view_count is None:
+            return SharePageResult(
+                page="unavailable",
+                status_code=status.HTTP_410_GONE,
+                reason="exhausted",
+                clear_cookie=bool(ticket),
+            )
+        return SharePageResult(
+            page="card",
+            card=CardResponse.model_validate(card),
+            view_count=view_count,
+        )

@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import Depends
-from sqlalchemy import select, update
+from sqlalchemy import select, update,or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from digest_share_lite.db import get_db
@@ -36,12 +36,14 @@ class ShareRepo:
         token: str,
         pwd_hash: str | None = None,
         expires_at: datetime | None = None,
+        max_views: int | None = None
     ) -> CardShare:
         share_card = CardShare(
             card_id=card_id,
             token=token,
             password_hash=pwd_hash,
             expires_at=expires_at,
+            max_views=max_views
         )
         self.db.add(share_card)
         await self.db.flush()
@@ -62,12 +64,17 @@ class ShareRepo:
         return True
     
     
-    async def bump_view_count(self, share_id: int) -> int:
+    async def try_increment_views(self, share_id: int) -> int | None:
         stmt = (
             update(CardShare)
-            .where(CardShare.id == share_id)
+            .where(
+                CardShare.id == share_id,
+                or_(
+                    CardShare.max_views.is_(None),
+                    CardShare.view_count < CardShare.max_views,
+                ),
+            )
             .values(view_count=CardShare.view_count + 1)
             .returning(CardShare.view_count)
         )
-        view_count = (await self.db.execute(stmt)).scalar_one()
-        return view_count
+        return (await self.db.execute(stmt)).scalar_one_or_none()
