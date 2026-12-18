@@ -1,56 +1,53 @@
 from datetime import datetime
 
 from fastapi import Depends
-from sqlalchemy import select, update,or_
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from digest_share_lite.db import get_db
-from digest_share_lite.schemas import CardRequest
-
+from .db import get_db
 from .models import CardShare, DigestCard
+from .schemas import CardRequest
 
 
 class CardRepo:
-    def __init__(self, db: AsyncSession=Depends(get_db)):
+    def __init__(self, db: AsyncSession = Depends(get_db)):
         self.db = db
-        
-    
-    async def create(self, card: CardRequest) -> DigestCard:
-        digest_card = DigestCard(**card.model_dump(mode="json"))
+
+    async def create(self, card_data: CardRequest) -> DigestCard:
+        digest_card = DigestCard(**card_data.model_dump(mode="json"))
         self.db.add(digest_card)
         await self.db.flush()
         return digest_card
-        
-    async def get_by_id(self, id: int) -> DigestCard | None:
-        return await self.db.get(DigestCard, id)
-    
-    
+
+    async def get_by_id(self, card_id: int) -> DigestCard | None:
+        return await self.db.get(DigestCard, card_id)
+
+
 class ShareRepo:
-    def __init__(self, db: AsyncSession=Depends(get_db)):
+    def __init__(self, db: AsyncSession = Depends(get_db)):
         self.db = db
-        
-        
+
     async def create(
         self,
         card_id: int,
         token: str,
-        pwd_hash: str | None = None,
+        password_hash: str | None = None,
         expires_at: datetime | None = None,
-        max_views: int | None = None
+        max_views: int | None = None,
     ) -> CardShare:
-        share_card = CardShare(
+        share = CardShare(
             card_id=card_id,
             token=token,
-            password_hash=pwd_hash,
+            password_hash=password_hash,
             expires_at=expires_at,
-            max_views=max_views
+            max_views=max_views,
         )
-        self.db.add(share_card)
+        self.db.add(share)
         await self.db.flush()
-        return share_card
-    
-    async def get_by_id(self, id: int) -> CardShare | None:
-        return await self.db.get(CardShare, id)
+        return share
+
+    async def get_by_id(self, share_id: int) -> CardShare | None:
+        return await self.db.get(CardShare, share_id)
     
     async def get_by_token(self, token: str) -> CardShare | None:
         return (await self.db.execute(select(CardShare).where(CardShare.token == token))).scalar_one_or_none()

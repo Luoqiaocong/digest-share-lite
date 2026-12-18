@@ -13,7 +13,7 @@ from digest_share_lite.rate_limit import (
     RedisFixedWindowLimiter,
     get_unlock_rate_limiter,
 )
-from digest_share_lite.security import issue_ticket, verify_ticket
+from digest_share_lite.security import issue_unlock_ticket, verify_unlock_ticket
 from main import app
 
 
@@ -71,24 +71,24 @@ def test_ticket_unit_issue_verify_and_malformed():
     pwd_hash = "$argon2id$v=19$m=65536,t=3,p=4$fakehashvalue"
     secret = "unit-test-secret"
 
-    ticket = issue_ticket(token, pwd_hash, secret, ttl_seconds=60)
-    assert verify_ticket(ticket, token, pwd_hash, secret) is True
+    ticket = issue_unlock_ticket(token, pwd_hash, secret, ttl_seconds=60)
+    assert verify_unlock_ticket(ticket, token, pwd_hash, secret) is True
 
     # 过期 / 错密钥 / 跨 token / 改密码后密码哈希变化
-    expired = issue_ticket(token, pwd_hash, secret, ttl_seconds=-1)
-    assert verify_ticket(expired, token, pwd_hash, secret) is False
-    assert verify_ticket(ticket, token, pwd_hash, "wrong-secret") is False
-    assert verify_ticket(ticket, "other-token", pwd_hash, secret) is False
-    assert verify_ticket(ticket, token, pwd_hash + "changed", secret) is False
+    expired = issue_unlock_ticket(token, pwd_hash, secret, ttl_seconds=-1)
+    assert verify_unlock_ticket(expired, token, pwd_hash, secret) is False
+    assert verify_unlock_ticket(ticket, token, pwd_hash, "wrong-secret") is False
+    assert verify_unlock_ticket(ticket, "other-token", pwd_hash, secret) is False
+    assert verify_unlock_ticket(ticket, token, pwd_hash + "changed", secret) is False
 
     # 篡改时间戳或签名
     exp_str, sig = ticket.split(".")
-    assert verify_ticket(f"{int(exp_str) + 9999}.{sig}", token, pwd_hash, secret) is False
-    assert verify_ticket(f"{exp_str}.{'0' * len(sig)}", token, pwd_hash, secret) is False
+    assert verify_unlock_ticket(f"{int(exp_str) + 9999}.{sig}", token, pwd_hash, secret) is False
+    assert verify_unlock_ticket(f"{exp_str}.{'0' * len(sig)}", token, pwd_hash, secret) is False
 
     # 各类畸形输入绝不抛异常
     for bad in (None, "", "no-dot", "a.b.c", "notanumber.deadbeef", ".deadbeef"):
-        assert verify_ticket(bad, token, pwd_hash, secret) is False
+        assert verify_unlock_ticket(bad, token, pwd_hash, secret) is False
 
 
 async def test_unlock_sets_cookie_and_refresh_skips_password_without_bumping_views(
@@ -424,7 +424,7 @@ async def test_rate_limit_memory_unit_window_reset_and_cleanup():
         await limiter.check(f"unlock:spam-{i}:1.2.3.4")
     fake_now[0] += 61.0
     assert (await limiter.check("unlock:fresh:1.2.3.4")).allowed is True
-    assert len(limiter._bucket) == 1
+    assert len(limiter._windows) == 1
 
 
 async def test_rate_limit_redis_lua_unit_and_fallback():

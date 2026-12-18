@@ -30,39 +30,42 @@ class InMemoryFixedWindowLimiter:
         self._window_seconds = window_seconds
         self._clock = clock
         
-        self._bucket:dict[str,tuple[int,float]]={}
+        self._windows: dict[str, tuple[int, float]] = {}
 
     def _cleanup_expired(self, now: float) -> None:
-        if len(self._bucket) > 1024:
-            expired = [k for k, v in self._bucket.items() if now >= v[1]]
-            for k in expired:
-                del self._bucket[k]
+        if len(self._windows) > 1024:
+            expired_keys = [
+                window_key
+                for window_key, (_, window_end) in self._windows.items()
+                if now >= window_end
+            ]
+            for window_key in expired_keys:
+                del self._windows[window_key]
 
     async def check(self, key: str) -> RateLimitResult:
-        
         now = self._clock()
-        
         self._cleanup_expired(now)
-        
-        record  = self._bucket.get(key)
-        
-        # ① 从来没来过，或者上一轮的已经过期了 → 重新开始记第 1 次！
-        if record is None or now >= record[1]:
-            self._bucket[key] = (1,now+self._window_seconds)
-            return RateLimitResult(allowed=True) # 放行
-        
-        count, window_end = record
-        
-         # ② 还在冷静期内，且已经试满规定次数 → 直接拦住！
-        if count>= self._max_attempts:
-            return RateLimitResult(allowed=False,retry_after=max(1,math.ceil(window_end-now)))
-        
-        # ③ 还在冷静期内，还没满规定次数→ 次数 +1，到期时间保持不变！
-        self._bucket[key] = (count+1,window_end)
-        return RateLimitResult(allowed=True) # 放行
-        
+
+        window = self._windows.get(key)
+
+        # ① 从来没来过，或者上一轮窗口已经过期 → 重新开始记第 1 次！
+        if window is None or now >= window[1]:
+            self._windows[key] = (1, now + self._window_seconds)
+            return RateLimitResult(allowed=True)
+
+        attempt_count, window_end = window
+
+        # ② 还在当前窗口内，且已经试满规定次数 → 直接拦住！
+        if attempt_count >= self._max_attempts:
+            retry_after = max(1, math.ceil(window_end - now))
+            return RateLimitResult(allowed=False, retry_after=retry_after)
+
+        # ③ 还在当前窗口内，还没满规定次数 → 次数 +1，到期时间保持不变！
+        self._windows[key] = (attempt_count + 1, window_end)
+        return RateLimitResult(allowed=True)
+
     def reset(self) -> None:
-        self._bucket.clear()
+        self._windows.clear()
 
 
 class RedisFixedWindowLimiter:
@@ -104,9 +107,9 @@ class RedisFixedWindowLimiter:
             )
             # Redis TTL 可能返回非正数：-2（key 不存在）、-1（未设过期时间）、0（不足 1 秒）
             # 先转 int 再比较，异常/临界时回退为整窗口时长，避免响应头出现负数或 0
-            ttl_int = int(ttl)
+            remaining_seconds = int(ttl)
             if int(count) > self._max_attempts:
-                retry_after = max(1, ttl_int if ttl_int > 0 else self._window_seconds)
+                retry_after = max(1, remaining_seconds if remaining_seconds > 0 else self._window_seconds)
                 return RateLimitResult(allowed=False, retry_after=retry_after)
             return RateLimitResult(allowed=True)
 
@@ -127,9 +130,9 @@ def build_unlock_rate_limiter() -> RateLimiter:
     except ImportError:
         return memory_limiter
 
-    client = aioredis.from_url(redis_url, decode_responses=True)
+    redis_client = aioredis.from_url(redis_url, decode_responses=True)
     return RedisFixedWindowLimiter(
-        redis_client=client,
+        redis_client=redis_client,
         max_attempts=settings.UNLOCK_RATE_LIMIT_MAX,
         window_seconds=settings.UNLOCK_RATE_LIMIT_WINDOW_SECONDS,
         fallback=memory_limiter,
@@ -149,13 +152,13 @@ async def check_unlock_rate_limit(
     limiter: RateLimiter = Depends(get_unlock_rate_limiter),
 ) -> None:
     client_ip = request.client.host if request.client else "unknown"
-    key = f"unlock:{token}:{client_ip}"
-    rate_limit_res = await limiter.check(key)
-    if rate_limit_res.allowed:
+    rate_limit_key = f"unlock:{token}:{client_ip}"
+    limit_result = await limiter.check(rate_limit_key)
+    if limit_result.allowed:
         return
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-        detail=f"Too many unlock attempts. Please try again in {rate_limit_res.retry_after} seconds.",
-        headers={"Retry-After": str(rate_limit_res.retry_after)},
+        detail=f"Too many unlock attempts. Please try again in {limit_result.retry_after} seconds.",
+        headers={"Retry-After": str(limit_result.retry_after)},
     )
     

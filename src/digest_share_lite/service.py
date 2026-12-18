@@ -21,7 +21,13 @@ from .schemas import (
     ShareInspectResponse,
     SharedCardResponse,
 )
-from .security import generate_share_token, hash_password, issue_ticket, verify_password, verify_ticket
+from .security import (
+    generate_share_token,
+    hash_password,
+    issue_unlock_ticket,
+    verify_password,
+    verify_unlock_ticket,
+)
 
 
 @dataclass(slots=True)
@@ -49,46 +55,55 @@ class DigestShareService(TransactionMixin):
         
     @staticmethod
     def _is_expired(share: CardShare) -> bool:
-        expires = share.expires_at
-        if expires is None:
+        expires_at = share.expires_at
+        if expires_at is None:
             return False
-        if expires.tzinfo is None:  # sqlite专属判断
-           expires = expires.replace(tzinfo=timezone.utc)
-        return expires <= datetime.now(timezone.utc)
+        if expires_at.tzinfo is None:  # sqlite专属判断
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        return expires_at <= datetime.now(timezone.utc)
     
     @staticmethod
     def _is_view_limit_reached(share: CardShare) -> bool:
         return share.max_views is not None and share.view_count >= share.max_views
     
-    async def _get_card(self,card_id:int):
-        card  = await self.card_repo.get_by_id(card_id)
-        if not card :
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail="Card not found")
+    async def _get_card_or_404(self, card_id: int):
+        card = await self.card_repo.get_by_id(card_id)
+        if not card:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Card not found")
         return card
     
-    async def create_card(self, card: CardRequest) -> CardResponse:
+    async def create_card(self, card_data: CardRequest) -> CardResponse:
         async with self.transaction_scope():
-            digest_card = await self.card_repo.create(card)
+            digest_card = await self.card_repo.create(card_data)
         return CardResponse.model_validate(digest_card)
-    
-    
-    async def create_share(self, card_id: int, req: ShareRequest) -> ShareResponse:
-        await self._get_card(card_id)
-        
-        pwd_hash: str | None = None
+
+    async def create_share(self, card_id: int, share_data: ShareRequest) -> ShareResponse:
+        await self._get_card_or_404(card_id)
+
+        password_hash: str | None = None
         expires_at: datetime | None = None
-        
-        if req.password is not None:
-            pwd_hash = await hash_password(req.password)
-        if req.expires_in_days is not None:
-            expires_at = datetime.now(timezone.utc) + timedelta(days=req.expires_in_days)
-            
+
+        if share_data.password is not None:
+            password_hash = await hash_password(share_data.password)
+        if share_data.expires_in_days is not None:
+            expires_at = datetime.now(timezone.utc) + timedelta(days=share_data.expires_in_days)
+
         token = generate_share_token()
         async with self.transaction_scope():
-            share = await self.share_repo.create(card_id, token, pwd_hash, expires_at,req.max_views)
-        url =  f"{settings.SHARE_BASE_URL.rstrip('/')}/api/v1/s/{share.token}"
-        
-        return ShareResponse(**ShareResponseBase.model_validate(share).model_dump(), url=HttpUrl(url),has_password=bool(share.password_hash))
+            share = await self.share_repo.create(
+                card_id=card_id,
+                token=token,
+                password_hash=password_hash,
+                expires_at=expires_at,
+                max_views=share_data.max_views,
+            )
+        share_url = f"{settings.SHARE_BASE_URL.rstrip('/')}/api/v1/s/{share.token}"
+
+        return ShareResponse(
+            **ShareResponseBase.model_validate(share).model_dump(),
+            url=HttpUrl(share_url),
+            has_password=bool(share.password_hash),
+        )
     
     
     async def inspect_share(self, token: str) -> ShareInspectResponse:
@@ -99,7 +114,7 @@ class DigestShareService(TransactionMixin):
             return ShareInspectResponse(available=False,reason="expired")
         if self._is_view_limit_reached(share):
             return ShareInspectResponse(available=False,reason="exhausted")
-        card  = await self._get_card(share.card_id)
+        card = await self._get_card_or_404(share.card_id)
 
         return ShareInspectResponse(available=True,requires_password=bool(share.password_hash),title=card.title, source_type=card.source_type) # type: ignore
     
@@ -122,10 +137,10 @@ class DigestShareService(TransactionMixin):
             if not password or not await verify_password(password, share.password_hash):
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,detail="Invalid password")
             if share.max_views is None:
-                ticket = issue_ticket(token,share.password_hash,settings.SIGNING_SECRET,settings.UNLOCK_TICKET_TTL_SECONDS)
+                ticket = issue_unlock_ticket(token, share.password_hash, settings.SIGNING_SECRET, settings.UNLOCK_TICKET_TTL_SECONDS)
         
             
-        card  = await self._get_card(share.card_id)  
+        card = await self._get_card_or_404(share.card_id)  
         async with self.transaction_scope():
             # 第 2 次检查（并发最终裁决）：靠 SQL 条件原子 UPDATE 防超卖，
             # 若并发请求在验密期间抢光了最后名额，此处返回 None 并拦下
@@ -174,14 +189,14 @@ class DigestShareService(TransactionMixin):
                 clear_cookie=bool(ticket),
             )
 
-        card = await self._get_card(share.card_id)
+        card = await self._get_card_or_404(share.card_id)
 
         # 加密链接：仅不限次且验票通过时直出卡片，否则退回解锁页并清理死 Cookie
         if share.password_hash:
             if (
                 ticket
                 and share.max_views is None
-                and verify_ticket(ticket, token, share.password_hash, settings.SIGNING_SECRET)
+                and verify_unlock_ticket(ticket, token, share.password_hash, settings.SIGNING_SECRET)
             ):
                 return SharePageResult(
                     page="card",

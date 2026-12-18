@@ -24,5 +24,5 @@ app.include_router(router)
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-async def studio_home() -> str:
+async def open_studio_page() -> str:
     return render_studio_page()

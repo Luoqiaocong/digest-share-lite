@@ -34,26 +34,23 @@ class DigestShareRouter:
         tags=["Cards"],
         summary="创建结构化知识卡片",
     )
-    async def create_card(self,
-                          card: CardRequest) -> CardResponse:
+    async def create_card(self, body: CardRequest) -> CardResponse:
         """
         Create a new card
         """
-        return await self.service.create_card(card)
-    
+        return await self.service.create_card(body)
+
     @router.post(
         "/cards/{card_id}/shares",
         status_code=status.HTTP_201_CREATED,
         tags=["Shares"],
         summary="为卡片生成分享链接",
     )
-    async def create_share(self,
-                          card_id: int,
-                          req: ShareRequest) -> ShareResponse:
+    async def create_share(self, card_id: int, body: ShareRequest) -> ShareResponse:
         """
         Create a new share
         """
-        return await self.service.create_share(card_id, req)
+        return await self.service.create_share(card_id, body)
     
     @router.delete(
         "/shares/{token}",
@@ -61,10 +58,9 @@ class DigestShareRouter:
         tags=["Shares"],
         summary="撤销分享链接",
     )
-    async def delete_share(self,
-                          token:str) -> None:
+    async def revoke_share(self, token: str) -> None:
         """
-        Delete a share
+        Revoke a share
         """
         await self.service.revoke_share(token)
         
@@ -82,7 +78,7 @@ class DigestShareRouter:
         return await self.service.inspect_share(token)
         
     @staticmethod
-    def _cookie_path(token: str) -> str:
+    def _build_cookie_path(token: str) -> str:
         return f"{API_V1_STR}/s/{token}"
 
     @router.post(
@@ -101,13 +97,13 @@ class DigestShareRouter:
     async def unlock_share(
         self,
         token: str,
-        req: UnlockShareRequest,
+        body: UnlockShareRequest,
         response: Response,
     ) -> SharedCardResponse:
         """
         Unlock a share
         """
-        res, ticket = await self.service.unlock_share(token, req.password)
+        unlocked_card, ticket = await self.service.unlock_share(token, body.password)
         if ticket:
             response.set_cookie(
                 key=self.UNLOCK_COOKIE_NAME,
@@ -115,32 +111,38 @@ class DigestShareRouter:
                 httponly=True,
                 secure=settings.SHARE_BASE_URL.startswith("https://"),
                 samesite="lax",
-                path=self._cookie_path(token),
+                path=self._build_cookie_path(token),
                 max_age=settings.UNLOCK_TICKET_TTL_SECONDS,
             )
-        return res
+        return unlocked_card
 
-    @router.get("/s/{token}", status_code=status.HTTP_200_OK, response_class=HTMLResponse)
-    async def share_page(self, token: str, request: Request) -> HTMLResponse:
+    @router.get(
+        "/s/{token}",
+        status_code=status.HTTP_200_OK,
+        response_class=HTMLResponse,
+        tags=["Pages"],
+        summary="访客分享页（HTML）",
+    )
+    async def open_share_page(self, token: str, request: Request) -> HTMLResponse:
         """
         Share page
         """
         ticket = request.cookies.get(self.UNLOCK_COOKIE_NAME)
-        result = await self.service.open_share_page(token, ticket)
+        page_result = await self.service.open_share_page(token, ticket)
 
-        if result.page == "card":
-            html = render_card_page(result.card, result.view_count)
-        elif result.page == "unlock":
-            html = render_unlock_page(token, result.title, result.source_type)
+        if page_result.page == "card":
+            html_content = render_card_page(page_result.card, page_result.view_count)
+        elif page_result.page == "unlock":
+            html_content = render_unlock_page(token, page_result.title, page_result.source_type)
         else:
-            html = render_unavailable_page(result.reason)
+            html_content = render_unavailable_page(page_result.reason)
 
-        res = HTMLResponse(content=html, status_code=result.status_code)
-        if result.clear_cookie:
-            res.delete_cookie(
+        html_response = HTMLResponse(content=html_content, status_code=page_result.status_code)
+        if page_result.clear_cookie:
+            html_response.delete_cookie(
                 self.UNLOCK_COOKIE_NAME,
-                path=self._cookie_path(token),
+                path=self._build_cookie_path(token),
             )
-        return res
+        return html_response
     
         

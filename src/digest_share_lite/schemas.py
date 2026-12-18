@@ -6,10 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 type SourceType = Literal["book", "podcast", "article", "note"]
 
 
-def _blank_to_none(v: object) -> object:
-    if isinstance(v, str) and not v.strip():
+def _blank_to_none(value: object) -> object:
+    if isinstance(value, str) and not value.strip():
         return None
-    return v
+    return value
 
 
 class DigestPayload(BaseModel):
@@ -47,8 +47,8 @@ class ShareRequest(BaseModel):
 
     @field_validator("password", mode="before")
     @classmethod
-    def normalize_password(cls, v: object) -> object:
-        return _blank_to_none(v)
+    def normalize_password(cls, value: object) -> object:
+        return _blank_to_none(value)
 
 class ShareResponseBase(BaseModel):
     id: int
@@ -81,8 +81,8 @@ class UnlockShareRequest(BaseModel):
 
     @field_validator("password", mode="before")
     @classmethod
-    def normalize_password(cls, v: object) -> object:
-        return _blank_to_none(v)
+    def normalize_password(cls, value: object) -> object:
+        return _blank_to_none(value)
 
 
 class SharedCardResponse(BaseModel):

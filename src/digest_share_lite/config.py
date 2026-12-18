@@ -6,10 +6,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_WORK_DIR = Path(__file__).resolve().parent.parent.parent
 
 
-def fallback_sqlite() -> str:
-    DEFAULT_DATA_DIR = DEFAULT_WORK_DIR / "data"
-    DEFAULT_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    sqlite_path = (DEFAULT_DATA_DIR / "digest.db").as_posix()
+def build_default_sqlite_url() -> str:
+    default_data_dir = DEFAULT_WORK_DIR / "data"
+    default_data_dir.mkdir(parents=True, exist_ok=True)
+    sqlite_path = (default_data_dir / "digest.db").as_posix()
     return f"sqlite+aiosqlite:///{sqlite_path}"
 
 
@@ -19,7 +19,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    DATABASE_URL: str = Field(default_factory=fallback_sqlite)
+    DATABASE_URL: str = Field(default_factory=build_default_sqlite_url)
     SHARE_BASE_URL: str = "http://127.0.0.1:8070"
     
     SIGNING_SECRET: str = "dev-insecure-secret-change-me"
