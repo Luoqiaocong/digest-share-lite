@@ -113,6 +113,8 @@ class DigestShareService(TransactionMixin):
         if self._is_expired(share):
             raise HTTPException(status_code=status.HTTP_410_GONE,detail="Share expired")
         
+        # 第 1 次检查（Fast-Fail 前置快筛）：基于本次 SELECT 快照提前劝退已耗尽链接，
+        # 避免白跑 ~70ms Argon2 验密与写锁，也防止已作废链接误报 403 密码错误（不能防并发超卖）
         if self._is_view_limit_reached(share):
             raise HTTPException(status_code=status.HTTP_410_GONE,detail="Share exhausted")
         
@@ -125,6 +127,8 @@ class DigestShareService(TransactionMixin):
             
         card  = await self._get_card(share.card_id)  
         async with self.transaction_scope():
+            # 第 2 次检查（并发最终裁决）：靠 SQL 条件原子 UPDATE 防超卖，
+            # 若并发请求在验密期间抢光了最后名额，此处返回 None 并拦下
             view_count = await self.share_repo.try_increment_views(share.id)
         if view_count is None:
             raise HTTPException(status_code=status.HTTP_410_GONE,detail="Share exhausted")
@@ -161,6 +165,7 @@ class DigestShareService(TransactionMixin):
                 reason="expired",
                 clear_cookie=bool(ticket),
             )
+        # 前置快筛：已达上限直接渲染 410 失效页（免得加密链接还先弹出密码框误导用户）
         if self._is_view_limit_reached(share):
             return SharePageResult(
                 page="unavailable",
