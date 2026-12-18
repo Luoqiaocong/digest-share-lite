@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 
 from digest_share_lite.db import build_engine, build_session_factory, get_db, init_db
 from digest_share_lite.models import CardShare, DigestCard, utc_now
+from digest_share_lite.rate_limit import InMemoryFixedWindowLimiter, get_unlock_rate_limiter
 from main import app
 
 
@@ -51,6 +52,9 @@ async def client(test_session_factory):
                 await session.close()
 
     app.dependency_overrides[get_db] = _override_get_db
+    # v0.1 用例专注于核心分享逻辑，给独立的宽松限流器避免多组错密用例相互触发 429
+    test_limiter = InMemoryFixedWindowLimiter(max_attempts=100, window_seconds=60)
+    app.dependency_overrides[get_unlock_rate_limiter] = lambda: test_limiter
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://testserver") as ac:

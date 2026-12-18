@@ -8,6 +8,11 @@ from sqlalchemy import select, update
 
 from digest_share_lite.db import build_engine, build_session_factory, get_db, init_db
 from digest_share_lite.models import CardShare, utc_now
+from digest_share_lite.rate_limit import (
+    InMemoryFixedWindowLimiter,
+    RedisFixedWindowLimiter,
+    get_unlock_rate_limiter,
+)
 from digest_share_lite.security import issue_ticket, verify_ticket
 from main import app
 
@@ -50,6 +55,9 @@ async def client(test_session_factory):
                 await session.close()
 
     app.dependency_overrides[get_db] = _override_get_db
+    # 默认注入独立宽松限流器，避免 Stage 1/2 并发用例被全局限流污染；Stage 3 专测单独覆盖
+    default_limiter = InMemoryFixedWindowLimiter(max_attempts=100, window_seconds=60)
+    app.dependency_overrides[get_unlock_rate_limiter] = lambda: default_limiter
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
@@ -381,3 +389,178 @@ async def test_concurrent_max_views_quota_three_on_encrypted_unlock(
             await session.execute(select(CardShare).where(CardShare.token == token))
         ).scalar_one()
         assert share.view_count == 3
+
+
+# -----------------------------------------------------------------------------
+# Stage 3: 解锁防爆破固定窗口限流（内存版 + Redis Lua 原子版 + 降级回退）
+# -----------------------------------------------------------------------------
+
+
+async def test_rate_limit_memory_unit_window_reset_and_cleanup():
+    fake_now = [100.0]
+    limiter = InMemoryFixedWindowLimiter(
+        max_attempts=3,
+        window_seconds=60,
+        clock=lambda: fake_now[0],
+    )
+
+    for _ in range(3):
+        res = await limiter.check("unlock:tok1:1.2.3.4")
+        assert res.allowed is True
+
+    # 第 4 次被拦，且 retry_after 精确反映剩余秒数
+    fake_now[0] = 112.2
+    blocked = await limiter.check("unlock:tok1:1.2.3.4")
+    assert blocked.allowed is False
+    assert blocked.retry_after == 48  # ceil(160 - 112.2) = 48
+
+    # 拨快时钟超过 60 秒后窗口重置，重新放行
+    fake_now[0] = 160.0
+    recovered = await limiter.check("unlock:tok1:1.2.3.4")
+    assert recovered.allowed is True
+
+    # 写入 >1024 条过期 key，确认 _cleanup_expired 安全清理且不抛 RuntimeError
+    for i in range(1030):
+        await limiter.check(f"unlock:spam-{i}:1.2.3.4")
+    fake_now[0] += 61.0
+    assert (await limiter.check("unlock:fresh:1.2.3.4")).allowed is True
+    assert len(limiter._bucket) == 1
+
+
+async def test_rate_limit_redis_lua_unit_and_fallback():
+    class FakeRedis:
+        def __init__(self, *, fail: bool = False, fixed_ttl: int | None = None):
+            self.fail = fail
+            self.fixed_ttl = fixed_ttl
+            self.counts: dict[str, int] = {}
+            self.last_call: tuple | None = None
+
+        async def eval(self, script: str, numkeys: int, key: str, window: int):
+            if self.fail:
+                raise ConnectionError("Redis unreachable")
+            assert numkeys == 1
+            assert "INCR" in script and "EXPIRE" in script and "TTL" in script
+            self.last_call = (numkeys, key, window)
+            self.counts[key] = self.counts.get(key, 0) + 1
+            ttl = self.fixed_ttl if self.fixed_ttl is not None else 42
+            return [self.counts[key], ttl]
+
+    # 1. 正常 Redis Lua 限流：前 2 次放行，第 3 次拦截并返回剩余 TTL
+    fake_redis = FakeRedis()
+    limiter = RedisFixedWindowLimiter(fake_redis, max_attempts=2, window_seconds=60)
+    assert (await limiter.check("unlock:t1:ip1")).allowed is True
+    assert (await limiter.check("unlock:t1:ip1")).allowed is True
+    blocked = await limiter.check("unlock:t1:ip1")
+    assert blocked.allowed is False
+    assert blocked.retry_after == 42
+
+    # 2. Redis TTL 返回非正数（-1 / -2 / 0）时安全兜底为 window_seconds
+    weird_ttl_limiter = RedisFixedWindowLimiter(
+        FakeRedis(fixed_ttl=-1),
+        max_attempts=0,
+        window_seconds=60,
+    )
+    res_weird = await weird_ttl_limiter.check("unlock:t2:ip1")
+    assert res_weird.allowed is False
+    assert res_weird.retry_after == 60
+
+    # 3. Redis 故障时优雅降级到内存备胎（fallback）
+    fallback_mem = InMemoryFixedWindowLimiter(max_attempts=1, window_seconds=60)
+    degraded_limiter = RedisFixedWindowLimiter(
+        FakeRedis(fail=True),
+        max_attempts=1,
+        window_seconds=60,
+        fallback=fallback_mem,
+    )
+    assert (await degraded_limiter.check("unlock:t3:ip1")).allowed is True
+    assert (await degraded_limiter.check("unlock:t3:ip1")).allowed is False
+
+    # 4. Redis 故障且无备胎时 fail-open 放行，绝不拖垮主接口
+    fail_open_limiter = RedisFixedWindowLimiter(
+        FakeRedis(fail=True),
+        max_attempts=1,
+        window_seconds=60,
+        fallback=None,
+    )
+    assert (await fail_open_limiter.check("unlock:t4:ip1")).allowed is True
+
+
+async def test_unlock_endpoint_rate_limited_429_with_retry_after_and_window_reset(
+    client: AsyncClient,
+):
+    fake_now = [200.0]
+    strict_limiter = InMemoryFixedWindowLimiter(
+        max_attempts=3,
+        window_seconds=60,
+        clock=lambda: fake_now[0],
+    )
+    app.dependency_overrides[get_unlock_rate_limiter] = lambda: strict_limiter
+
+    card_id = (await client.post("/api/v1/cards", json=_sample_card_payload())).json()["id"]
+    token = (
+        await client.post(
+            f"/api/v1/cards/{card_id}/shares",
+            json={"password": "right-pwd"},
+        )
+    ).json()["token"]
+
+    # 连续输错 3 次 -> 403
+    for _ in range(3):
+        res = await client.post(
+            f"/api/v1/shares/{token}/unlock",
+            json={"password": "wrong-pwd"},
+        )
+        assert res.status_code == 403
+
+    # 第 4 次即使输对真密码，也直接被限流挡在 Argon2 门外 -> 429 + Retry-After
+    fake_now[0] = 215.0
+    limited = await client.post(
+        f"/api/v1/shares/{token}/unlock",
+        json={"password": "right-pwd"},
+    )
+    assert limited.status_code == 429
+    assert limited.headers.get("retry-after") == "45"
+
+    # 窗口过期后恢复正常，真密码解锁成功 200
+    fake_now[0] = 261.0
+    ok = await client.post(
+        f"/api/v1/shares/{token}/unlock",
+        json={"password": "right-pwd"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["view_count"] == 1
+
+
+async def test_unlock_rate_limit_isolated_per_token(client: AsyncClient):
+    strict_limiter = InMemoryFixedWindowLimiter(max_attempts=2, window_seconds=60)
+    app.dependency_overrides[get_unlock_rate_limiter] = lambda: strict_limiter
+
+    card_id = (await client.post("/api/v1/cards", json=_sample_card_payload())).json()["id"]
+    token_a = (
+        await client.post(
+            f"/api/v1/cards/{card_id}/shares",
+            json={"password": "pwd-aaaa"},
+        )
+    ).json()["token"]
+    token_b = (
+        await client.post(
+            f"/api/v1/cards/{card_id}/shares",
+            json={"password": "pwd-bbbb"},
+        )
+    ).json()["token"]
+
+    # 把 token_a 打到触发 429
+    for _ in range(2):
+        assert (
+            await client.post(f"/api/v1/shares/{token_a}/unlock", json={"password": "bad"})
+        ).status_code == 403
+    assert (
+        await client.post(f"/api/v1/shares/{token_a}/unlock", json={"password": "pwd-aaaa"})
+    ).status_code == 429
+
+    # 同一 IP 访问另一条 token_b 丝毫不受影响！
+    res_b = await client.post(
+        f"/api/v1/shares/{token_b}/unlock",
+        json={"password": "pwd-bbbb"},
+    )
+    assert res_b.status_code == 200
