@@ -253,6 +253,10 @@ def render_unavailable_page(reason: str | None = None) -> str:
         heading = "这条分享链接已过期"
         desc = "分享者设置了访问有效期，当前已超过可查看时间。"
         icon = "⏳"
+    elif reason == "exhausted":
+        heading = "这条分享链接已达最大查看次数"
+        desc = "分享者设置了访问次数上限，当前可用查看名额已全部用完。"
+        icon = "🔥"
     else:
         heading = "分享链接不存在或已撤销"
         desc = "请确认链接是否完整，或联系分享者重新生成一条链接。"
@@ -1085,6 +1089,18 @@ def render_studio_page() -> str:
                 </div>
               </div>
             </div>
+            <div style="margin-top: 14px;">
+              <div class="field-row">
+                <label class="lbl">查看次数上限</label>
+                <span class="hint">默认不限次，可选阅后即焚</span>
+              </div>
+              <div class="expiry-chips">
+                <label class="chip-radio"><input type="radio" name="max_views" value="" checked>不限次</label>
+                <label class="chip-radio"><input type="radio" name="max_views" value="1">🔥 仅 1 次（阅后即焚）</label>
+                <label class="chip-radio"><input type="radio" name="max_views" value="5">5 次</label>
+                <label class="chip-radio"><input type="radio" name="max_views" value="20">20 次</label>
+              </div>
+            </div>
           </div>
 
           <div id="form-err" class="form-err" role="alert"></div>
@@ -1182,6 +1198,11 @@ function selectedExpiresDays() {{
   return checked && checked.value ? Number(checked.value) : null;
 }}
 
+function selectedMaxViews() {{
+  const checked = form.querySelector('input[name="max_views"]:checked');
+  return checked && checked.value ? Number(checked.value) : null;
+}}
+
 function showErr(msg) {{
   formErr.textContent = msg;
   formErr.classList.add('show');
@@ -1202,10 +1223,12 @@ function renderPreview() {{
   const tags = splitTags(fTags.value);
   const hasPwd = fPwd.value.trim().length > 0;
   const days = selectedExpiresDays();
+  const maxViews = selectedMaxViews();
 
   previewLockBadge.textContent =
     (hasPwd ? '🔐 需密码解锁' : '🌐 免密公开') +
-    (days ? ' · ' + days + ' 天有效' : ' · 永不过期');
+    (days ? ' · ' + days + ' 天有效' : ' · 永不过期') +
+    (maxViews ? (maxViews === 1 ? ' · 🔥 阅后即焚' : ' · 限 ' + maxViews + ' 次') : '');
 
   const frag = document.createDocumentFragment();
   frag.appendChild(el('span', 'badge', pair[0] + ' ' + pair[1]));
@@ -1312,6 +1335,7 @@ fillDemoBtn.addEventListener('click', () => {{
   fTags.value = '软件工程, 代码质量, 读书笔记';
   fPwd.value = '123456';
   form.querySelector('input[name="expires_in_days"][value="7"]').checked = true;
+  form.querySelector('input[name="max_views"][value=""]').checked = true;
   renderPreview();
 }});
 
@@ -1366,6 +1390,7 @@ form.addEventListener('submit', async (e) => {{
     const shareBody = {{
       password: pwd || null,
       expires_in_days: selectedExpiresDays(),
+      max_views: selectedMaxViews(),
     }};
     const shareRes = await fetch('/api/v1/cards/' + card.id + '/shares', {{
       method: 'POST',
@@ -1383,7 +1408,8 @@ form.addEventListener('submit', async (e) => {{
     resultBadge.textContent = share.has_password ? '🔐 加密链接' : '🌐 免密链接';
     resultMeta.textContent =
       '卡片 #' + share.card_id + ' · ' +
-      (share.expires_at ? '到期时间：' + new Date(share.expires_at).toLocaleString() : '永不过期');
+      (share.expires_at ? '到期时间：' + new Date(share.expires_at).toLocaleString() : '永不过期') +
+      (share.max_views ? ' · 限查看 ' + share.max_views + ' 次' : '');
     openBtn.href = share.url;
     revokeBtn.disabled = false;
     revokeBtn.textContent = '撤销此链接';
