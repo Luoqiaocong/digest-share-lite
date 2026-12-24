@@ -773,6 +773,39 @@ label.lbl {
   display: none;
 }
 .form-err.show { display: block; }
+.ai-box {
+  margin-bottom: 22px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #edf5f1 0%, #f8f3e8 100%);
+  border: 1px solid rgba(31, 77, 63, 0.24);
+}
+.ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ai-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.ai-actions {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ai-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ai-status.err { color: #b42318; }
+.ai-status.ok { color: var(--accent); font-weight: 600; }
 
 /* ---- Right Column: Live Card Preview ---- */
 .preview-card {
@@ -986,9 +1019,9 @@ def render_studio_page() -> str:
   <div class="page">
     <header class="masthead">
       <div>
-        <div class="brand-kicker">Digest Share · Lite v0.1</div>
+        <div class="brand-kicker">Digest Share · Lite v0.3</div>
         <h1 class="brand-title">知识卡片起草与加密分享</h1>
-        <p class="brand-sub">整理读书、播客与技术文章笔记，封存成一条带密码和有效期的轻量分享卡片。</p>
+        <p class="brand-sub">粘贴零散笔记让 AI 一键提炼，或手动起草，封存成带密码、有效期与次数上限的轻量分享卡片。</p>
       </div>
       <div class="masthead-actions">
         <button id="fill-demo" type="button" class="btn-ghost">✨ 填入示例笔记</button>
@@ -999,6 +1032,18 @@ def render_studio_page() -> str:
     <main class="grid">
       <!-- 左侧：表单起草 -->
       <section class="panel">
+        <div class="ai-box">
+          <div class="ai-head">
+            <span class="ai-title">✨ AI 智能提炼笔记（DeepSeek / OpenAI 兼容）</span>
+            <span class="hint">自动填充下方表单，可二次修改</span>
+          </div>
+          <textarea id="ai-raw-text" class="textarea" rows="3" placeholder="直接粘贴凌乱的读书摘录、播客逐字稿或技术文章段落（至少 10 字）…"></textarea>
+          <div class="ai-actions">
+            <button id="ai-extract-btn" type="button" class="btn-sm btn-sm--accent">✨ AI 一键提炼并填表</button>
+            <span id="ai-status" class="ai-status"></span>
+          </div>
+        </div>
+
         <div class="panel-head">
           <span class="panel-label">01 · 起草卡片内容</span>
           <span class="hint">实时同步至右侧预览</span>
@@ -1147,6 +1192,9 @@ const SOURCE_LABELS = {labels_js};
 const HISTORY_KEY = 'digest_share_studio_history';
 
 const form = document.getElementById('studio-form');
+const aiRawText = document.getElementById('ai-raw-text');
+const aiExtractBtn = document.getElementById('ai-extract-btn');
+const aiStatus = document.getElementById('ai-status');
 const fTitle = document.getElementById('f-title');
 const fUrl = document.getElementById('f-url');
 const fSummary = document.getElementById('f-summary');
@@ -1469,6 +1517,58 @@ revokeBtn.addEventListener('click', async () => {{
     showErr('撤销请求失败');
     revokeBtn.disabled = false;
     revokeBtn.textContent = '撤销此链接';
+  }}
+}});
+
+aiExtractBtn.addEventListener('click', async () => {{
+  clearErr();
+  aiStatus.className = 'ai-status';
+  const raw = aiRawText.value.trim();
+  if (raw.length < 10) {{
+    aiStatus.textContent = '请至少粘贴 10 个字的原始笔记内容';
+    aiStatus.classList.add('err');
+    return;
+  }}
+  aiExtractBtn.disabled = true;
+  aiExtractBtn.textContent = 'AI 正在提炼中…';
+  aiStatus.textContent = '正在调用结构化抽取引擎…';
+
+  try {{
+    const res = await fetch('/api/v1/cards/extract', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{
+        raw_text: raw,
+      }}),
+    }});
+    if (!res.ok) {{
+      aiStatus.textContent = '提炼失败：' + (await parseError(res));
+      aiStatus.classList.add('err');
+      return;
+    }}
+    const data = await res.json();
+    const card = data.card;
+    const payload = card.payload || {{}};
+    const radio = form.querySelector('input[name="source_type"][value="' + card.source_type + '"]');
+    if (radio) radio.checked = true;
+    fTitle.value = card.title || '';
+    fUrl.value = card.source_url || '';
+    fSummary.value = payload.summary || '';
+    fPoints.value = (payload.key_points || []).join('\\n');
+    fQuotes.value = (payload.quotes || []).join('\\n');
+    fTags.value = (payload.tags || []).join(', ');
+    renderPreview();
+
+    const strategyText = data.strategy === 'tool_call' ? 'Function Calling 主路径' : 'Prompt 兜底自纠';
+    const warnText = (data.warnings && data.warnings.length) ? ' · ⚠️ ' + data.warnings.join('；') : '';
+    aiStatus.textContent = '✅ 已填表（' + strategyText + ' · ' + data.attempts + ' 次完成' + warnText + '）';
+    aiStatus.classList.add('ok');
+  }} catch {{
+    aiStatus.textContent = '请求异常，请确认服务已启动';
+    aiStatus.classList.add('err');
+  }} finally {{
+    aiExtractBtn.disabled = false;
+    aiExtractBtn.textContent = '✨ AI 一键提炼并填表';
   }}
 }});
 

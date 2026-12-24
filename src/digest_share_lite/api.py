@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from fastapi_utils.cbv import cbv
 
 from .config import settings
+from .extractor import DigestCardExtractor, ExtractionError, get_card_extractor
 from .rate_limit import check_unlock_rate_limit
 from .renderer import (
     render_card_page,
@@ -12,6 +13,8 @@ from .renderer import (
 from .schemas import (
     CardRequest,
     CardResponse,
+    ExtractCardRequest,
+    ExtractCardResponse,
     SharedCardResponse,
     ShareRequest,
     ShareResponse,
@@ -39,6 +42,37 @@ class DigestShareRouter:
         Create a new card
         """
         return await self.service.create_card(body)
+
+    @router.post(
+        "/cards/extract",
+        status_code=status.HTTP_200_OK,
+        tags=["Cards"],
+        summary="AI 自动提炼原始笔记为结构化卡片",
+        responses={
+            502: {"description": "上游 LLM 结构化抽取失败"},
+            503: {"description": "未配置 LLM_API_KEY"},
+        },
+    )
+    async def extract_card(
+        self,
+        body: ExtractCardRequest,
+        extractor: DigestCardExtractor | None = Depends(get_card_extractor),
+    ) -> ExtractCardResponse:
+        """
+        Extract structured card draft from raw notes using LLM (tool_call -> prompt fallback)
+        """
+        if extractor is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="LLM_API_KEY 未配置，请在 .env 中填入 DeepSeek API Key 后重试",
+            )
+        try:
+            return await extractor.extract(body)
+        except ExtractionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
 
     @router.post(
         "/cards/{card_id}/shares",
