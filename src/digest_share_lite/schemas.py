@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 type SourceType = Literal["book", "podcast", "article", "note"]
+type ExtractionStrategy = Literal["tool_call", "prompt_fallback"]
 
 
 def _blank_to_none(value: object) -> object:
@@ -88,3 +89,21 @@ class UnlockShareRequest(BaseModel):
 class SharedCardResponse(BaseModel):
     card: CardResponse
     view_count: int
+
+
+# -----------------------------------------------------------------------------
+
+
+class ExtractCardRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    raw_text: Annotated[str, Field(min_length=10, max_length=20000)]
+    source_type: SourceType | None = None
+    source_url: HttpUrl | None = None
+
+
+class ExtractCardResponse(BaseModel):
+    card: CardRequest
+    strategy: ExtractionStrategy
+    attempts: int
+    warnings: list[str] = Field(default_factory=list)

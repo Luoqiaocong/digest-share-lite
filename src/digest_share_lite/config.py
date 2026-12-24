@@ -29,6 +29,14 @@ class Settings(BaseSettings):
     UNLOCK_RATE_LIMIT_WINDOW_SECONDS: int = 60
     REDIS_URL: str | None = None
 
+    # v0.3 AI 结构化抽取配置（默认对齐 DeepSeek 官方 OpenAI 兼容接口）
+    LLM_API_KEY: str | None = None
+    LLM_BASE_URL: str = "https://api.deepseek.com/v1"
+    LLM_MODEL: str = "deepseek-chat"
+    LLM_TIMEOUT_SECONDS: float = 30.0
+    LLM_MAX_RETRIES: int = 2
+    LLM_DISABLE_THINKING: bool = False
+
 
 settings = Settings()
 
