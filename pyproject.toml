@@ -1,6 +1,6 @@
 [project]
 name = "digest-share-lite"
-version = "0.2.0"
+version = "0.3.0"
 description = "Add your description here"
 readme = "README.md"
 authors = [
@@ -12,6 +12,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "fastapi>=0.166.0",
     "fastapi-utils>=0.8.0",
+    "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
     "redis>=8.2.1",
     "sqlalchemy[asyncio]>=2.1.10",
@@ -32,7 +33,6 @@ default = true
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
 ]

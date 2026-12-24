@@ -9,7 +9,7 @@ from fastapi import Depends, HTTPException, Request, status
 from .config import settings
 
 
-@dataclass(slots=True)
+@dataclass(slots=True) # slots自动生成类的某些魔术方法，如：__repr__,__str__,__eq__等等
 class RateLimitResult:
     allowed: bool
     retry_after: int = 0
