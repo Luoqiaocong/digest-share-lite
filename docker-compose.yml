@@ -1,0 +1,66 @@
+# ============================================================================
+# Digest Share Lite 一键编排（FastAPI + SQLite 持久化数据卷 + Redis Lua 限流）
+#
+# 常用命令：
+#   docker compose up -d --build   # 构建并后台启动全部容器
+#   docker compose ps              # 查看容器状态
+#   docker compose logs -f app     # 实时查看后端日志
+#   docker compose down            # 停止并删除容器（数据卷 digest-data 依然保留！）
+# ============================================================================
+
+services:
+  # ------------------------------------------------------------------ Redis
+  redis:
+    # alpine 版基于超轻量 Linux，镜像只有几十 MB
+    image: redis:7-alpine
+    container_name: digest-redis
+    # 容器异常崩溃或服务器重启时自动拉起（除非你手动 docker stop）
+    restart: unless-stopped
+    # 体检规则：每 5 秒发一次 ping，收到 PONG 才算真正就绪（healthy）
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    # 加入同一个内部局域网，让 app 可以直接用服务名 "redis" 访问它
+    networks:
+      - digest-net
+
+  # ------------------------------------------------------------- FastAPI 后端
+  app:
+    # 按当前目录的 Dockerfile 构建镜像，并命名为 digest-share-lite:0.3.0
+    # （后面把镜像推到 GitHub/Docker Hub 后，只需删掉 build: . 改成云端 image 地址即可直接拉取！）
+    build: .
+    image: digest-share-lite:0.3.0
+    container_name: digest-app
+    restart: unless-stopped
+    # 端口映射「宿主机:容器内」：绑定 127.0.0.1 仅允许本机和 SSH 隧道访问，不直接裸奔公网
+    ports:
+      - "127.0.0.1:8070:8070"
+    # 可选加载同目录的 .env（放 DeepSeek Key / SIGNING_SECRET 等密钥）
+    # required: false 表示服务器还没建 .env 时也不会报错，先跑免 AI 版
+    env_file:
+      - path: .env
+        required: false
+    # 显式覆盖环境变量（优先级高于 env_file）：
+    # 容器里不能写 127.0.0.1（那指的是 app 容器自己！），必须写同一网络里的服务名 redis
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    # 数据卷挂载「命名卷:容器内路径」：
+    # 把容器内 SQLite 数据库目录 /app/data 映射到外部持久化卷，删容器重建卡片也不丢！
+    volumes:
+      - digest-data:/app/data
+    # 排队启动：必须等 redis 体检变绿（service_healthy）再起 app，避免刚启动连不上 Redis
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - digest-net
+
+# 声明命名数据卷（由 Docker 托管在宿主机磁盘上，docker compose down 不会删掉它）
+volumes:
+  digest-data:
+
+# 声明私有桥接网络（Docker 内置 DNS 会自动把服务名 redis / app 解析成各自内网 IP）
+networks:
+  digest-net:
