@@ -43,8 +43,10 @@ services:
       - path: .env
         required: false
     # 显式覆盖环境变量（优先级高于 env_file）：
-    # 容器里不能写 127.0.0.1（那指的是 app 容器自己！），必须写同一网络里的服务名 redis
+    # - DATABASE_URL 显式指向下方挂载的数据卷目录 /app/data（4个斜杠 = sqlite:/// + 绝对路径 /app/data/digest.db）
+    # - REDIS_URL 不能写 127.0.0.1（那指的是 app 容器自己！），必须写同一网络里的服务名 redis
     environment:
+      DATABASE_URL: sqlite+aiosqlite:////app/data/digest.db
       REDIS_URL: redis://redis:6379/0
     # 数据卷挂载「命名卷:容器内路径」：
     # 把容器内 SQLite 数据库目录 /app/data 映射到外部持久化卷，删容器重建卡片也不丢！
