@@ -1,0 +1,4 @@
+# Caddy 自动向 Let's Encrypt 申请并续期 HTTPS 证书，同时将 HTTP (80) 自动跳转 HTTPS (443)
+digest.heiseven.top {
+    reverse_proxy app:8070
+}

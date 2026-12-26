@@ -35,6 +35,8 @@ services:
     image: ghcr.io/luoqiaocong/digest-share-lite:0.3.0
     container_name: digest-app
     restart: unless-stopped
+    # 开启代理头解析：仅信任 Docker 内网网段（Caddy）传来的真实访客 IP，避免全网共用内网 IP 误触发 429 限流
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8070", "--proxy-headers", "--forwarded-allow-ips", "172.16.0.0/12"]
     # 端口映射「宿主机:容器内」：绑定 127.0.0.1 仅允许本机和 SSH 隧道访问，不直接裸奔公网
     ports:
       - "127.0.0.1:8070:8070"
@@ -49,6 +51,7 @@ services:
     environment:
       DATABASE_URL: sqlite+aiosqlite:////app/data/digest.db
       REDIS_URL: redis://redis:6379/0
+      SHARE_BASE_URL: https://digest.heiseven.top
     # 数据卷挂载「命名卷:容器内路径」：
     # 把容器内 SQLite 数据库目录 /app/data 映射到外部持久化卷，删容器重建卡片也不丢！
     volumes:
@@ -60,9 +63,27 @@ services:
     networks:
       - digest-net
 
+  # ------------------------------------------------------- Caddy 自动 HTTPS 反代
+  caddy:
+    image: caddy:2-alpine
+    container_name: digest-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # :ro 只读挂载配置文件；caddy-data 持久化 HTTPS 证书，重启容器不重复向 Let's Encrypt 申请
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - app
+    networks:
+      - digest-net
+
 # 声明命名数据卷（由 Docker 托管在宿主机磁盘上，docker compose down 不会删掉它）
 volumes:
   digest-data:
+  caddy-data:
 
 # 声明私有桥接网络（Docker 内置 DNS 会自动把服务名 redis / app 解析成各自内网 IP）
 networks:
