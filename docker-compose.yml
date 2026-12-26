@@ -30,8 +30,9 @@ services:
   app:
     # 按当前目录的 Dockerfile 构建镜像，并命名为 digest-share-lite:0.3.0
     # （后面把镜像推到 GitHub/Docker Hub 后，只需删掉 build: . 改成云端 image 地址即可直接拉取！）
-    build: .
-    image: digest-share-lite:0.3.0
+    #build: .
+    #image: digest-share-lite:0.3.0
+    image: ghcr.io/luoqiaocong/digest-share-lite:0.3.0
     container_name: digest-app
     restart: unless-stopped
     # 端口映射「宿主机:容器内」：绑定 127.0.0.1 仅允许本机和 SSH 隧道访问，不直接裸奔公网
