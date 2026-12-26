@@ -28,11 +28,11 @@ services:
 
   # ------------------------------------------------------------- FastAPI 后端
   app:
-    # 按当前目录的 Dockerfile 构建镜像，并命名为 digest-share-lite:0.3.0
+    # 按当前目录的 Dockerfile 构建镜像，并命名为 digest-share-lite:0.3.1
     # （后面把镜像推到 GitHub/Docker Hub 后，只需删掉 build: . 改成云端 image 地址即可直接拉取！）
     #build: .
     #image: digest-share-lite:0.3.0
-    image: ghcr.io/luoqiaocong/digest-share-lite:0.3.0
+    image: ghcr.io/luoqiaocong/digest-share-lite:0.3.1
     container_name: digest-app
     restart: unless-stopped
     # 开启代理头解析：仅信任 Docker 内网网段（Caddy）传来的真实访客 IP，避免全网共用内网 IP 误触发 429 限流

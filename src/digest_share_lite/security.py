@@ -13,7 +13,7 @@ _password_hasher = PasswordHasher()
 
 
 def generate_share_token() -> str:
-    return secrets.token_urlsafe(32)
+    return secrets.token_urlsafe(9)
 
 
 async def hash_password(password: str) -> str:
